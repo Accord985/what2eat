@@ -11,7 +11,7 @@ Send recipe links from Instagram, RedNote (Xiaohongshu), or websites. What2Eat e
 - Ingredients and quantities
 - Difficulty and estimated cooking time, when available
 - Required tools and equipment
-- Tags such as cuisine or cooking style, tutorial, sauce, and warm and cozy
+- Tags such as cuisine or cooking style, tutorial, sauce, and warm & cozy
 - Screenshots or GIFs of important steps, especially steps where an ingredient or dish changes state, plus an image of the finished result
 - Cooking history, including how many times you have made it
 
