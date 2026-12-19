@@ -1,3 +1,4 @@
+#TODO: 根据implementation plan， 以用户视角更新README。
 # What2Eat
 
 What2Eat is a Python-based AI cooking assistant that turns recipes you discover into meals you can actually make. Share a cooking video, social post, or website through WeChat; What2Eat organizes the recipe, keeps your food inventory up to date, and helps plan your week.
