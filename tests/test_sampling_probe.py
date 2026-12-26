@@ -1,6 +1,8 @@
+"""检查抽帧算法能否避免重复、保留首尾、优先选取重点片段并处理帧数不足的情况。"""
+
 import unittest
 
-from sampling_probe import sample
+from scripts.sampling_probe import sample
 
 
 class SamplingTest(unittest.TestCase):

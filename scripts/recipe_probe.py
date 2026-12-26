@@ -1,4 +1,4 @@
-"""Prepare a single local recipe sample. Only --send contacts DeepSeek."""
+"""从视频、截图或文字准备菜谱识别素材。加 --send 后才会在谷时调用 DeepSeek Flash，生成菜谱或烹饪技法草稿。"""
 
 import argparse
 import base64
@@ -14,7 +14,7 @@ import time
 import urllib.error
 import urllib.request
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 MODEL = "deepseek-flash"  # DeepSeek-V4.1-Flash-1214, no Pro fallback.
 BEIJING = timezone(timedelta(hours=8))
 
@@ -62,6 +62,8 @@ PROMPT = (
     "多道菜或多个技法分项列出。无关或证据不足时分别选无关或待确认，两数组均留空。"
     + "。依据写原文短句、字幕或画面秒数。读出画面内的字幕，按实际顺序整理。"
     "不要根据常识补全。商品售价和包装规格不能作为菜谱用量。只有成品图时不推断做法。未知字段用 null 或空数组，"
+    "时间戳字幕来自自动识别，可能重复或有错字。按时间对照原图，优先核查数字、单位、火候和时长。"
+    "明确画面可纠正识别错误，在依据中标注纠正和时间点。无法核实的可疑数值留空并列入待确认。"
     "缺漏或冲突写入待确认。视频时长不代表做菜时间。不要推断用户熟练度。"
 )
 
@@ -220,6 +222,8 @@ def main():
     if not images and not content.strip():
         parser.error("没有可分析的输入")
     payload = make_payload(content, images)
+    if args.text and args.shots:
+        payload["max_tokens"] = 3800
     print(out, "frames:", len(images), "text chars:", len(content),
           "local WAV:", (out / "audio.wav").exists())
     if args.send:

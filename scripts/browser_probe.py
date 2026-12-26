@@ -1,4 +1,5 @@
-"""Capture a single user-selected, playable video locally. No model access."""
+"""用 Chrome 播放一条视频，按时间间隔截取播放器画面并保存在本机。"""
+
 import argparse
 import math
 from pathlib import Path
@@ -93,7 +94,7 @@ def main():
     parser.add_argument("--frames", type=int, choices=range(1, 13), default=8)
     parser.add_argument("--timeline", action="store_true", help="local half-second sampling, max 360 frames")
     args = parser.parse_args()
-    root = Path(__file__).resolve().parent / ".recipe-test"
+    root = Path(__file__).resolve().parents[1] / ".recipe-test"
     root.mkdir(exist_ok=True)
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome", headless=bool(args.test_video))

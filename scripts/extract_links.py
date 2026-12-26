@@ -1,4 +1,4 @@
-"""Extract Xiaohongshu and Instagram URLs from local exports."""
+"""从小红书和 Instagram 收藏导出文件中提取链接，补全小红书访问参数，并按文件去重。"""
 
 import json
 from pathlib import Path
@@ -6,7 +6,7 @@ import re
 from urllib.parse import parse_qs, quote, urlsplit
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 RAW = ROOT / "raw_data"
 OUTPUT = ROOT / "extracted_links"
 

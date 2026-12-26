@@ -1,8 +1,10 @@
+"""模拟不同时区和时间点，检查付费请求是否避开高峰并在等待后重新判断。"""
+
 from datetime import datetime, timezone
 import unittest
 from unittest.mock import patch
 
-from recipe_probe import BEIJING, next_submission, wait_for_off_peak
+from scripts.recipe_probe import BEIJING, next_submission, wait_for_off_peak
 
 
 class TimingTest(unittest.TestCase):
@@ -16,8 +18,8 @@ class TimingTest(unittest.TestCase):
             weekend = now.replace(day=26)
             self.assertEqual(next_submission(weekend), weekend)
 
-    @patch("recipe_probe.time.sleep")
-    @patch("recipe_probe.datetime")
+    @patch("scripts.recipe_probe.time.sleep")
+    @patch("scripts.recipe_probe.datetime")
     def test_recheck_after_sleep(self, clock, sleep):
         day = datetime(2026, 12, 25, tzinfo=BEIJING)
         clock.now.side_effect = [day.replace(hour=h) for h in (11, 15, 18)]

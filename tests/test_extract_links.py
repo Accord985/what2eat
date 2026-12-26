@@ -1,6 +1,8 @@
+"""验证小红书链接补全、缺失令牌过滤，以及 Instagram 收藏分组和去重。"""
+
 import unittest
 
-from extract_links import import_links, instagram_posts, instagram_text, note_url
+from scripts.extract_links import import_links, instagram_posts, instagram_text, note_url
 
 
 class InstagramTest(unittest.TestCase):

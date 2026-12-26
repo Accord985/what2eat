@@ -1,10 +1,14 @@
-"""Compare uniform sampling and Flash-guided sampling of a reviewed local timeline."""
+"""对比均匀抽帧和 AI 引导的加密采样效果。加 --send 会按所选帧数进行多次付费识别。"""
+
 import argparse
 import json
 from pathlib import Path
 import re
 
-from recipe_probe import make_payload, send
+if __package__:
+    from .recipe_probe import make_payload, send
+else:
+    from recipe_probe import make_payload, send
 
 
 def frames(folder, end):
