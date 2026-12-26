@@ -1,110 +1,248 @@
-# What2Eat Implementation Plan
+﻿# What2Eat 实施计划
 
-## Goal
+## 项目目标
 
-Build a personal Python cooking assistant that accepts recipe links sent to a dedicated WeChat account, maintains a searchable and editable recipe library in a local web app, tracks food inventory and cooking history, plans five to seven flexible lunches or dinners each week, and prepares grocery carts without placing orders. The dedicated account is used only for the assistant integration; do not connect the user's everyday personal account as the bot account.
+让 AI 帮我维护一本个人菜谱，收录我会做的菜和我想学的菜。每周先看冰箱里还剩什么，在时间和精力允许的范围内，优先安排能用掉现有食材的菜，减少重复购买和积压。做完后，我可以告诉它实际花了多久、哪里难、下次想怎么改。它要记住这些经验，在之后排餐时用上。
 
-## Architecture and defaults
+例如，菜谱写着 25 分钟，我做完后说「从切菜到上桌用了 50 分钟，收汁很难」。下周如果工作日每晚只有 30 分钟，而且我只想做简单的菜，助手就应排除这道菜。如果周末有空且我愿意挑战，可以再推荐，并说明原因。
 
-- Start as a modular monolith: one Python application with clear modules for the web app, domain logic, background jobs, and external adapters.
-- Use FastAPI for HTTP endpoints and the local web backend, SQLAlchemy 2 for persistence, and SQLite for the first single-user installation. 
-- Use a simple server-rendered local UI for recipe search and editing. Store uploaded media and generated step captures in a managed local media directory, with database records pointing to the files.
-- Keep AI, WeChat, recipe-source, and grocery integrations behind internal interfaces. Use DeepSeek as the default AI provider for the initial implementation; add other providers later when there is a concrete need, keeping provider-specific calls behind a small internal interface.
-- Run video processing, recipe extraction, and weekly planning as queued background work. A local listener wakes the agent when it detects a new WeChat notification; scheduled checks provide a fallback for missed notifications. The agent queues new links for processing, and immediate acknowledgement is not assumed.
-- Make the dedicated WeChat account a link-only intake channel: accept only a URL from a plain-text message or native link share, reject other message types with a brief prompt, and avoid retaining sender identity or unrelated message data.
-- Apply data minimization across the pipeline. Do not persist sender identifiers unless required for short-term reply/deduplication; do not send WeChat identity or message metadata to DeepSeek. Send only the source URL and the minimum page content needed for recipe extraction, and keep operational logs free of message bodies, credentials, and personal identifiers.
-- Record each cooking confirmation as a cooking event; derive the recipe's times-made count from those events.
-- Begin with one user and a configurable planning weekday, defaulting to Friday. Persist explicit cooking preferences and skills instead of relying on chat history alone.
+## 两类内容：菜谱和烹饪技法
 
-## Phases
+| 类型 | 判断依据 | 示例 | 与周计划的关系 |
+| --- | --- | --- | --- |
+| 菜谱 | 目的是做出一道具体的菜 | 青椒炒肉 | 可以安排为一餐 |
+| 烹饪技法 | 目的是学会能在多道菜中使用的操作 | 给肉片上浆、切滚刀块、判断油温 | 在相关菜谱的步骤旁提示，不单独占一餐 |
 
-### Phase 1 — Integration feasibility spike (current phase)
+例如，视频用青椒炒肉演示怎样给肉片上浆，只讲了上浆方法，就只收录技法。如果视频还完整讲解了青椒炒肉的做法，同时保存菜谱和技法，并在对应步骤关联。普通的「翻炒两分钟」仍是菜谱步骤。
 
-1. Evaluate whether a dedicated WeChat personal account can safely and reliably receive messages and send replies through a supported integration path. Do not assume a public-account webhook exists for personal accounts; document any platform restrictions, automation-library requirements, session handling, and account-risk implications before implementation.
-   Evaluate DeepSeek Harness computer use as a candidate: test a local notification listener that wakes the agent and a scheduled fallback that opens the desktop client, reuses a valid session or signs in as supported, and collects new links. Record whether missed messages can be recovered after downtime. Check notification reliability and content, desktop availability, locked-screen behavior, login verification, platform restrictions, and whether the listener and scheduler can run unattended. Do not assume notifications arrive while WeChat is logged out or the computer is asleep.
-2. Using the selected dedicated account and integration path, check whether shared content arrives as a native link payload or plain-text URL. Accept only these link-bearing forms; reject plain text without a URL, images, and videos with a short explanation that the account currently accepts links only.
-3. Exercise representative public website, Instagram, and RedNote recipe links. Record which content is accessible without the user's login, and whether captions, media files, or useful metadata can be retrieved.
-4. Validate one-time bulk import paths for existing saved recipes: accept an exported URL/JSON/CSV list, deduplicate links, and preserve source/platform metadata before queueing normal recipe ingestion.
-5. For Xiaohongshu, evaluate the community Chrome extension [xhs-favorites-exporter](https://github.com/PCPrincipal67/xhs-favorites-exporter) as an optional user-operated way to export the default favorites list to JSON. It reads the user's already logged-in browser page and exports note metadata and links (including video-note type), not the video files; it does not support grouped favorites. Test with a small sample and keep the JSON import format decoupled from that extension.
-6. For Instagram, ask the user to request an account archive through Meta's [Export your information](https://help.instagram.com/181231772500920) flow, then inspect a real archive to determine whether saved items and their links are included in the chosen export. Treat this as a saved-post/link import path only: do not assume it contains video files from other creators.
-7. Verify the fallback flow: preserve each submitted link and ask for pasted text or screenshots when source content is inaccessible. Write down account setup, integration and hosting requirements, account-risk implications, and a go/no-go decision before committing to this channel or site-specific extraction.
+每项技法记录名称、适用食材、所需厨具、操作步骤、成功标志和常见错误。支持按名称或食材查找，也能从技法反查适用的菜。多条笔记教同一技法时，先比对适用条件和关键步骤，再决定是否合并。
 
-**Feasibility findings so far:** The prior Official Account webhook approach is removed. A dedicated personal WeChat account is now the intended user-facing channel, but its message automation and reply path have not been verified. Phase 1 must establish a supported, sufficiently reliable integration method and test it with the dedicated account before implementation proceeds.
+## 菜谱库里保存什么
 
-Meta's current oEmbed API supports embedding public content, but it does not by itself establish access to the underlying recipe video or full caption; retain the source link and test each extraction path ([Meta oEmbed Video reference](https://developers.facebook.com/docs/graph-api/reference/oembed-video)). RedNote's official authorization scope page currently lists `read_notes` as planned, so do not make recipe reading depend on a public RedNote API being available ([RedNote authorization scopes](https://openaccount.xiaohongshu.com/docs/scope)).
+**一道菜一条记录。** 菜谱列表和周计划在菜名旁显示熟练度圆圈及文字，支持按熟练度筛选。点进一道菜即可查看食材、做法、个人耗时、难度和历次心得。
 
-For bootstrapping an existing saved collection, use user-provided exports as a separate input from ongoing WeChat submissions. The community [xhs-favorites-exporter Chrome extension](https://github.com/PCPrincipal67/xhs-favorites-exporter) documents JSON export of the default Xiaohongshu favorites list (note IDs, titles, links, authors, covers, and note type); it does not download video files and does not support grouped favorites. Instagram provides an account information export flow through Meta Accounts Center ([official instructions](https://help.instagram.com/181231772500920)); confirm the actual archive's saved-items contents and format with a user-provided sample. For both platforms, the target is importing links and metadata into the recipe ingestion queue; downloading every saved video is not a prerequisite.
+| 标记 | 熟练度 | 含义 |
+| --- | --- | --- |
+| ⚫ 黑色圈 | 未尝试 | 以前从没做过这道菜 |
+| 🟡 黄色圈 | 需练习 | 已经做过，还想练习某些步骤，或发挥不够稳定 |
+| 🟢 绿色圈 | 已熟练 | 已经非常熟练，能稳定做出满意的效果 |
 
-| Area | Desk-research result | Live status |
-|---|---|---|
-| Dedicated WeChat account | Intended link-only intake channel. Personal-account automation must be verified; do not assume Official Account webhook capabilities apply. | Integration method and account behavior not yet verified. |
-| Instagram | Meta offers account-information export; inspect a real archive for saved-item links. Public embed may help retain/display a post, but does not establish access to the underlying video or full caption. | Export format and saved-item coverage not verified with the user's archive. |
-| RedNote | The official `read_notes` authorization scope is marked planned. A community Chrome extension, [xhs-favorites-exporter](https://github.com/PCPrincipal67/xhs-favorites-exporter), documents JSON export of the default favorites list, including links and note types, but not video files or grouped favorites. | Extension not yet tested with the user's account; import a small sample first. |
-| Recipe websites | Public pages are the easiest initial source class, but extraction quality depends on each page and must be tested with examples. | No sample link tested. |
+- **建档**　可以直接说「我还没做过红烧鱼，想学」或「番茄炒蛋我做得很熟了」。即使没有链接或系统内的烹饪记录，也能按实际经验标记。导入时可批量选择熟练度或跳过。仅凭收藏或缺少历史记录无法判断是否做过，信息不足时先留空待核对。
+- **更新**　首次确认做过后，默认从黑圈转为黄圈。用户明确表示已经熟练时可直接标绿。用户随时可以点选或通过对话更正，例如「这道菜火候还不稳」可从绿圈调回黄圈。保留原有做法、笔记和实做历史。
+- **判断依据**　熟练度与耗时、难度分别记录。做过多次或某次做得快，都不自动变绿。三档都用实心圆并配文字，便于不依赖颜色识别。
+- **链接只用于导入**　导出文件和提取列表是本地处理材料。应用只在导入和必要的重试期间使用原网址，不建立链接收藏表或浏览页。处理完成后清除任务中的原网址和访问令牌，菜谱可附简短的来源说明。已有本地导出文件由用户管理。
 
-**Phase 1 acceptance:** a notification triggers a run that receives and preserves a real test link; a scheduled fallback recovers a link missed while the agent was offline; repeated runs do not create duplicate imports; non-link message content and sender identifiers are absent from application storage and logs; a sample bulk-export file can be parsed into deduplicated source links; and a source test matrix records success or a user-assisted fallback for each sample. Record any client-side message storage separately and verify acknowledgement only if the chosen integration supports it.
+## 每道菜要记什么
 
-**Remaining Phase 1 inputs:** live delivery cannot be verified until the dedicated WeChat account and candidate integration method are available for a test. Source coverage cannot be measured against the user's actual sharing patterns until representative recipe links are available. Keep the integration provisional until the account-risk and reliability checks pass.
+建档时可以先记菜名和熟练度。下面是完整菜谱应包含的信息，可以在导入、排餐和做饭后逐步补齐。未知项留空，AI 提出的估计或平替要标明，方便用户核对。
 
-### Phase 2 — Recipe library and inventory
+| 信息 | 记录方式 |
+| --- | --- |
+| 做法步骤 | 按顺序写清备菜、烹饪和出锅。关键步骤注明火候、时长和判断完成的标志，例如「炒到洋葱变透明」 |
+| 所需厨具 | 列出必需和可选的厨具。只有特定步骤需要的设备，在该步注明 |
+| 所需食材 | 标明整道菜的份量。逐项记录食材和调料的名称、用量、单位和是否必需 |
+| 食材平替 | 可记录替换用量、步骤调整和风味差异。排餐时先找原料，确实难买或赶不上用餐时再考虑平替 |
+| 时间 | 记录从备菜到上桌的预计总耗时，区分动手和等待时间，注明提前浸泡或腌制等准备工作。每次实做耗时另存 |
+| 难度 | 分别记录菜谱预计难度和个人实做难度，分为简单、一般、困难。写清具体难点，例如刀工、火候或多道工序同时进行 |
 
-- Add recipe, ingredient, equipment, tag, source, visual media, inventory item, and cooking event records.
-- Build local pages to add, search, filter, inspect, and edit recipes; allow direct manual entry and correction of AI-extracted fields.
-- Support one-time bulk import of user-provided CSV/JSON exports or plain URL lists (including Xiaohongshu favorites exports and Instagram saved-item exports when available); show a reviewable import summary, deduplicate by canonical source URL/note ID, and queue accepted links through the normal ingestion pipeline.
-- Support inventory edits through both the web UI and assistant conversation.
-- Keep recipe cooking count derived from confirmed cooking events, with event deduplication and editable history.
+### 平替怎么用
 
-### Phase 3 — Recipe extraction and visual capture
+平替跟着具体菜谱里的某一项食材保存。同一种食材在不同菜里的作用可能不同。例如做蘑菇炒鸡蛋时，如果鲜香菇难买，可以建议用等量白蘑菇切片替换，香味会淡一些。这个建议只适用于这道菜。
 
-- Create an asynchronous ingestion pipeline: register source → retrieve permitted/public content → extract text/transcript/media where available → request structured recipe fields from a model → validate and save as a reviewable draft.
-- Ask targeted questions for missing quantities, tools, difficulty, or ambiguous instructions rather than guessing silently.
-- For accessible video or user uploads, sample frames, identify likely step changes and the finished dish with a vision-capable provider, and generate short GIFs from selected frames.
-- Keep the original link and label uncertain or user-supplied details. Add source adapters only after Phase 1 demonstrates a reliable access method.
+用户确认后，本餐的食材、步骤和购物清单同步更新，保留原做法。做完后可以记录「这次换了白蘑菇，味道不错」，下次需要平替时优先推荐试过且满意的方案。
 
-### Phase 4 — Personalized weekly planning
+## 由助手维护的长期用户档案
 
-- Store structured profile preferences: cooking skill, comfortable difficulty, available time, meal preferences, equipment, dietary constraints, and planning weekday/time zone.
-- Build candidate plans using ordinary Python constraints for meal count, schedule, inventory, and cooking time; use AI for ranking, explanations, substitutions, and conversational refinement.
-- Persist plan versions and meal-level choices so chat edits update a saved plan.
-- At the configured weekly time, enqueue a plan generation job. If the local app was offline, offer a catch-up plan on next startup.
-- After planned meals, ask what the user cooked and record confirmed cooking events.
+项目根目录的 `USER_PREFERENCES.md` 只记相对稳定的做饭偏好、已有厨具和缺少或不方便使用的设备。当前已有本地档案和 Git 忽略规则，应用自动读写功能待实现。
 
-### Phase 5 — Dedicated WeChat account experience
+- 新会话和每次排餐前读取最新档案。用户明确说明变化时更新相关条目，保留手动编辑。未知信息可留空，只追问影响当前决策的事项。
+- 不要求用户维护超市名单、渠道供应表或采购背景。食材余量由库存数据库管理，临时安排只影响本周计划。
+- 档案只保存在本机。搜索缺少的食材时只提供必要的商品关键词和可用的大致区域，不发送家庭住址、完整档案或冰箱清单。
 
-- Turn the Phase 1 validated integration into a production adapter for the dedicated WeChat account. Implement the authentication/session protections, replay/deduplication handling, message parsing, and clear acknowledgements supported by that integration method.
-- While the dedicated WeChat client is logged in, use a local notification listener to wake the agent for new messages, subject to Phase 1 verification. Run checks at a configurable interval as a fallback and catch up after the host becomes available. Deduplicate across notification-triggered and scheduled runs. Reuse an existing login when possible; if login, QR confirmation, verification, or a locked desktop blocks a run, report the blocked state locally and resume after the user resolves it. Do not assume passwords alone can complete login or that notifications arrive while the client is logged out or the computer is asleep.
-- The user may provide the dedicated account credentials to the local agent through an operating-system credential store, if supported by the selected client. Restrict access to the local account; never put passwords, verification codes, session tokens, or raw screenshots containing them in prompts, logs, source control, or DeepSeek requests. Verify that the chosen computer-use client can enforce this before enabling credential entry; otherwise require user-assisted login. Screen contents sent to a cloud model can expose private information, so disclose and minimize them.
-- Accept only URLs in plain-text messages or native forwarded link payloads. Reject other text, images, and video uploads with a concise link-only instruction.
-- Route slow work to the job system and send completion/follow-up messages through the channel's supported reply mechanism.
-- Keep bot-facing messages concise and link back to the local recipe site for detailed editing.
-- Do not persist sender identifiers, names, avatars, or raw message payloads. Use a sender identifier only transiently when needed to reply or deduplicate; strip it before enqueueing recipe extraction. Do not send sender identity or WeChat-specific metadata to AI providers. Protect the dedicated account's login/session credentials as secrets and keep them out of source control and logs.
+**验收示例**　用户说「我没有烤箱，只有空气炸锅」。下次排餐时排除必须用烤箱的做法。如果已有空气炸锅版本，按该版本重新判断时间和难度。
 
-### Phase 6 — Grocery cart adapters
+## 当前进度
 
-- Generate a normalized shopping list from the saved meal plan and inventory before adding products to a site.
-- Match products conservatively; ask the user when size, brand, or ingredient equivalence is unclear.
-- Add products only through an approved site API or a user-authorized browser integration. Stop at the cart and never submit checkout or payment.
-- Implement and maintain one grocery-site adapter at a time.
+**仍在第 1 阶段，已完成小红书收藏链接的初步提取和本地视频处理试验。** 已用真实视频前段的 8 张截图生成首份菜谱草稿，完整视频仍待验证。目前还不能从收藏自动生成周计划。
 
-## Data flow and key records
+| 环节 | 已核对的进度 | 下一步 |
+| --- | --- | --- |
+| 小红书收藏 | 本地两份 JSON 分别有 349 和 50 条记录，已有对应链接文件。按笔记 ID 优先、缺失时按网址合并去重，共 349 条收藏 | 脚本目前只在单个文件内去重。已自动跳过 1 条缺令牌记录，下一步补上跨文件去重 |
+| 收藏转菜谱 | 已有单条视频或文字试验脚本，尚无批量分类、正文采集或结构化菜谱库 | 用真实样本对比字幕与抽帧结果 |
+| 周计划与反馈 | 已有需求，尚未实现 | 用一小批确认过的菜谱验证排餐、换菜、做后反馈和下周再排 |
+| Instagram 收藏 | 两份 JSON 合并去重后 58 条。Recipe 分组 39 条，其中 38 条 Reel 和 1 条普通帖子链接，36 条有文案。无视频文件 | 先检查文案是否包含用量和做法，缺失时再补画面；14 条未分组帖子保留在总表 |
+| 其他来源与入口 | 普通网页提取、专用微信账号收发均待验证 | 分别记录实测结果，按可用程度接入 |
 
-`Recipe` holds source and editable recipe details. Ingredient lines, tags, required tools, and visual captures are related records. `CookingEvent` records a confirmed cooking occasion and notes; the displayed count is the number of events. `InventoryItem` tracks what is on hand. `MealPlan` and its meal entries preserve weekly suggestions and revisions. `IngestionJob` and `PlanJob` track background work and retries.
+收藏数量不能直接当作可排餐的菜谱数量。上表是本地数据快照，后续导入应分别统计收藏数、去重数、确认可用的菜谱数和待核对数。
 
-## Quality and safety checks
+## 首版范围与技术选择
 
-- Test URL parsing, the selected WeChat adapter's authentication/session handling, message deduplication, extraction into typed recipe fields, cooking-event counts, inventory-aware planning, plan revisions, and grocery checkout prohibition.
-- Treat all source pages and model outputs as untrusted input. Validate URLs before fetching, block private-network destinations, enforce download/time/size limits, and store provider credentials outside source control.
-- Minimize personal data: retain only recipe source URLs and recipe-related content needed by the application; redact sender identifiers and raw message bodies from logs; send DeepSeek only the URL/content and prompt context required for extraction, never WeChat identifiers or unrelated metadata.
-- Keep extracted content attributable to its source. Do not make private or login-gated content a prerequisite; ask the user to supply content they can access.
-- Keep grocery automation behind an explicit user action and stop at cart review.
+首版优先跑通「录入会做的菜、从收藏整理想学的菜 → 核对冰箱库存 → 排餐并列出缺口 → 对话调整 → 记录实际体验 → 改进下一周」。先用本地网页完成对话和编辑。微信接入、视频截图和购物车可以独立推进，不阻塞首次排餐。
 
-## Immediate next actions
+- 单用户、本地运行。用一个 Python 应用，按网页、业务逻辑、后台任务和外部服务分模块。用 FastAPI、SQLAlchemy 2 和 SQLite，网页先用服务端渲染。
+- AI 默认使用 DeepSeek。模型、菜谱来源、微信和购物网站分别通过独立接口接入。视频处理、菜谱提取和周计划生成放入后台队列，记录状态并支持重试。
+- 菜谱与技法识别默认只在[DeepSeek 谷时](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)提交。本地预处理随时运行。每次发送及重试前按北京时间重新检查，周一至周五 09:00–12:00、14:00–18:00 暂停提交，周末全天可用。暂不维护中国法定节假日日历，工作日遇节假日仍按上述时段等待。单条试验脚本已支持进程内等待，后续批量队列需持久化待处理任务，重启后重新判断。
+- 用 Python 检查时间、难度、饮食限制等明确条件。AI 负责理解对话、给合格菜谱排序、解释推荐和提出替换建议。保存用户确认的偏好和做菜记录，避免只靠聊天历史。
+- 每周默认周五规划下一周，时区和规划日可改。默认安排 5–7 顿午餐或晚餐，可调整餐数和日期。
 
-1. Try [xhs-favorites-exporter](https://github.com/PCPrincipal67/xhs-favorites-exporter) on a small portion of the default Xiaohongshu favorites list; inspect its JSON fields, missing links/tokens, and behavior before exporting the full collection.
-2. Request an Instagram information export with saved activity included if that category is available; inspect whether it provides saved-post URLs and record the observed format. Do not expect other creators' video files in the archive.
-3. Define and implement a small bulk-import parser for URL lists and the observed export formats; preview and deduplicate entries before queuing recipe extraction.
-4. Choose a dedicated WeChat account and test notification-triggered agent runs plus scheduled catch-up, including link receipt, replies, session persistence, missed notifications, and account-risk implications. Proceed only if the method is sufficiently reliable for personal use.
-5. From an ordinary WeChat account, send a plain URL and a native link share to the dedicated account; capture the actual payloads, reply behavior, and any restrictions.
-6. Provide a small representative link set (public websites, Instagram, RedNote) and record accessible text/media and fallbacks in a Phase 1 results table.
-7. After those checks, create the Python application scaffold and implement the validated WeChat adapter.
-8. 写一份中文的readme作为原来readme的参考
+## 第 1 阶段　验证收藏导入和内容获取（当前）
+
+**未登录访问试验**　349 条记录中有 268 条视频、48 条普通笔记、33 条类型为空。268 条视频的导出网址均没有查询参数。首次用 curl 访问《番茄芝士肥牛烩饭》的裸链接，返回 300011，封面返回 HTTP 403。随后用干净的无界面 Chrome 测试三条裸链接，均跳转至 RedNote 的 /404 页面（300031），未加载播放器。这些结果无法证明必须登录。随后按用户提供的网页格式，用各笔记自己的 xsec_token 和缺失时默认的 xsec_source=pc_user 补全网址。349 条中有 348 条具备两个参数，涵盖全部 268 条视频。
+
+**浏览器截图试验**　`browser_probe.py` 已在本地测试片段上截取 8 张不同的播放器画面，`recipe_probe.py --shots` 能读取这些图片。同一条《番茄芝士肥牛烩饭》补全网址后，未登录 Chrome 成功打开。需要先在页面点击播放，否则可能只截到封面。本次播放器未提供有限时长，按播放进度采样获得 8 张不同的画面，已核对成品和搅拌酱汁的中文字幕。尚未验证全片覆盖、其他链接的可用率或批量提取质量。截图可能包含悬浮元素，发送前先在本地检查。
+
+**首次 Flash 实测**　只发送《番茄芝士肥牛烩饭》约 6.6–21.1 秒的 8 张截图及时间标记。使用 [deepseek-flash](https://api-docs.deepseek.com/quick_start/pricing/)（测试时对应 Flash 1214），关闭思考，不回退到 Pro。谷时一次请求输入 2,005 token，缓存命中 0，输出 793 token，按美元单价估算约 0.000777 美元。成功提取 4 个步骤和 7 项调汁用量，未把包装规格当成用量。没有输入标题和视频后半段，芝士未能明确识别，炒肥牛之后的步骤缺失，暂不作为完整菜谱入库。
+
+**本地处理试验**　用合成测试片段验证了抽帧、独立字幕轨提取、音轨导出和模拟响应保存。按[单条菜谱试验说明](安装流程.md#单条菜谱试验)先试正文或字幕，缺少步骤时再加入画面。若主要信息只有旁白，再评估本地语音转写。重点对比用量、步骤顺序、遗漏、无依据补充和实际 token 用量。
+
+1. 按[安装流程](安装流程.md)准备数据。原始 JSON 放在 `raw_data/`，运行 `python extract_links.py` 后，纯链接列表写入 `extracted_links/`。两个目录已加入 `.gitignore`，原始文件和链接留在本机。
+2. 小红书使用用户自行安装的 [xhs-favorites-exporter](https://github.com/PCPrincipal67/xhs-favorites-exporter)。按原调研，它从已登录的浏览器导出默认收藏的链接、标题、作者、封面和笔记类型等信息，不含视频文件或分组收藏。项目不引入扩展源码，也不绑定单一导出格式。批量导入时若网址和记录中都没有非空的 xsec_token，直接丢弃该条，仅记录跳过数量，不进入待确认列表或 AI 队列。保留原始导出文件。
+3. Instagram 通过 [Meta 信息导出](https://help.instagram.com/181231772500920)获取收藏样本。已验证 saved_posts.json 的 label_values 和 saved_collections.json 的嵌套 Media 列表。按帖子短码去重、合并分组，修复可还原的文案编码问题。只将 Recipe 分组作为首批候选，不能仅凭分组确定是菜谱或技法。
+4. 用小红书、Instagram 和普通菜谱网页样本分别验证无需登录时能取得的正文、字幕、媒体和元数据。[Meta oEmbed](https://developers.facebook.com/docs/graph-api/reference/oembed-video) 不能保证取得完整说明或视频。[小红书授权范围](https://openaccount.xiaohongshu.com/docs/scope)中的 `read_notes` 处于内测，描述为读取用户发布的笔记，未说明可以下载收藏的第三方视频。
+5. 读取失败时在导入任务中临时保留链接供重试，允许跳过并清除链接，允许在本地网页粘贴文字或补充截图。记录每种来源的成功样本、失败原因和补充方式。微信的可行性验证独立列在第 5 阶段。
+
+**验收**　同一批收藏反复导入或多个文件重叠时不重复建档。导入报告列出无链接记录、不支持的格式、重复项和待补充项。至少有一批真实收藏能进入菜谱整理流程。
+
+## 第 2 阶段　建立个人菜谱库和食材库存
+
+- 支持对话、手动录入和批量导入。先让用户列出已经会做的家常菜，也可从纯网址列表、CSV 和已验证格式的 JSON 提取候选菜谱。导入时按平台笔记 ID 或规范化网址避免重复处理。
+- 入库时按菜名、别名、主要食材和做法比对已有菜谱。多个帖子讲同一道菜时，建议补充已有记录，做法差异可作为备选步骤。一个帖子讲多道菜时，拆成多道候选菜。拿不准是否同一道菜时请用户确认，合并时保留个人改法和实做历史。
+- 导入预览分别展示菜谱和技法，支持批量确认、改判和调整关联。没有菜名的技法可以单独入库，信息不足的素材留在待确认列表。
+- 本地网页支持按菜名、熟练度、食材、耗时和难度搜索或筛选。按上表展示和编辑完整菜谱，在对应食材旁展示平替。允许手动修正 AI 提取结果。
+- 支持通过网页或助手对话更新食材库存。记录做菜历史，允许更正和删除。做过几次由确认过的做菜记录计算。
+- 更新中英文 README 和[安装流程](安装流程.md)。另写一份给助手使用的操作指南，说明扩展安装、需要用户登录的步骤、隐私边界、导出核验和本地导入。
+
+**验收**　手动录入一道会做的菜，再导入两篇介绍它的帖子，合并后仍只显示一道菜。导入含三道不同菜的合集时可分别选择收录。重复导入不会重置熟练度或个人记录。
+
+### 维护冰箱库存
+
+- **记录余量。** 按食材记录数量、单位、存放位置（冷藏、冷冻或常温）和最近更新时间。可补充开封情况或标记「优先用掉」。允许「半颗白菜」「一小把香菜」等估量，不要求逐项称重。
+- **保质期（可选）。** 按批次记录包装标注或用户提供的到期日。同一种食材有不同到期日时分开记录。冷冻食材等可以留空，照常入库和排餐，不强制补填。空白表示日期未知，助手不自行推算。
+- **随用随改。** 支持对话和网页增减、盘点或清空。「买了 6 个鸡蛋」是增加，「还剩 6 个鸡蛋」是校正总数。确认收到食材才入库，加入购物车不增加库存。
+- **分清计划和实耗。** 排餐只计算预计用量。确认做过后按实际用量扣减，数量不明时可按菜谱提出估算供核对。重复确认不重复扣减，更正时只调整差额。没做的菜不扣库存。
+- **允许不完整。** 没有库存记录不等于冰箱是空的。首次使用可用一句话列出想先吃掉的食材。余量过旧或单位无法换算时，只核对影响本周选菜或补买量的项目。
+
+## 第 3 阶段　区分菜谱和技法并核对内容
+
+1. AI 根据实际教学内容将素材分为菜谱、技法、混合、无关或待确认，并给出理由。混合是导入分类，入库时拆成相互关联的菜谱和技法。无关项跳过，无法读取或证据不足的条目留待核对。
+2. 按「每道菜要记什么」从正文、字幕或可用媒体中提取信息，校验后保存为草稿。区分原菜谱提供的平替、AI 建议和用户实测。缺少影响做菜的关键信息时，针对缺口提问。
+3. 后续为可访问的视频或用户上传的素材抽帧，用支持视觉的模型识别关键变化和成品，生成步骤截图或短 GIF。媒体保存在本地管理目录，数据库只记录文件位置。
+
+**验收**　原帖失效后，已提取的食材、步骤和个人改法仍可查看。能够区分原文信息、模型估计和用户修正。只有网址的条目不能建成菜谱。
+
+## 第 4 阶段　按周排餐，并从做饭经验中改进
+
+### 排餐前确认本周情况
+
+- 先读取最新库存、现有和缺少的设备、口味与时间偏好。优先找出已开封、用户想先吃掉或不宜久放的食材。
+- 每周单独记录想做几顿、哪些天忙、每顿最多有多久、愿意接受多大难度。用户可以直接说「这周都很忙，只做简单菜」或「周三只有 20 分钟」。缺少影响排餐的关键信息时再追问。
+- 本周安排优先于日常习惯，过期后恢复常规安排。无法判断要求是否长期有效时，先按本次处理。
+
+### 生成和调整计划
+
+1. 从个人菜谱库中选菜，包括没有链接的家常菜。忙周默认只选绿圈菜。用户想练习时推荐黄圈菜并提示上次的难点，想尝试新菜时从黑圈中挑选有可用做法的菜。只有菜名的学习目标先补做法。先检查饮食限制和设备，再逐餐检查可用时间与难度上限。整周都忙时，周末也遵守同样的限制，除非用户另有说明。
+2. 优先参考本人最近的实做耗时和主观难度。首版先用最近一次有效反馈，缺失的字段再参考菜谱估计，并标明依据。时间或难度无法判断时，先确认再安排到受限餐次。
+3. 在符合限制的菜里，优先安排能用掉临近到期或标记「优先用掉」食材的菜。同种食材优先分配较早到期的批次，不把已知到期日早于用餐日的批次计入该餐可用量。尽量让多餐共用一份新买的食材，避免只为一道菜买整包却用不完。再结合口味和近期做菜情况排序。
+4. 按份量汇总全周需求，用同一份库存逐餐分配，避免重复抵扣。每餐显示菜名、熟练度、耗时、难度和能用掉哪些食材。整周列出预计剩余、需要补买和待核对的数量。无法满足餐数时说明原因，不擅自放宽限制。
+5. 支持「把周二换成更简单的，周五不动」。换菜、取消或更改份量后，保留其他餐次，重算全周库存分配和采购缺口，保存计划版本。错过定时任务时，下次启动提示补排。
+
+### 排餐时只搜索缺少的食材
+
+AI 在排餐时主动搜索有缺口的原料，可参考菜谱里的商品名或 Weee! 等线索。检查可用渠道、包装量和能否在用餐前取得。搜索结果不足时标明待确认，不把商品页面当作当地现货。缺少区域信息且确实影响判断时再询问大致区域。
+
+原料买不到或来不及时，再建议调整餐次、使用库存中的平替或换菜。用户确认替换后重新检查厨具、时间、难度和本周缺口。首版排餐就要给出补买清单，购物车接入留到第 6 阶段。
+
+### 做完后记录体验
+
+- 餐后先确认实际做了什么。没做就不增加次数，临时换菜就记在实际做的菜上。也可以主动补记计划外的一餐。
+- 支持一句话反馈，例如「今天这道菜用了 45 分钟，切配太费劲，下次提前切」。按次记录日期、菜谱、实际总耗时、主观难度、难点及下次改法。总耗时默认从备菜到上桌，难度先用简单、一般、困难三级。
+- 允许只填一部分，含义不清时再追问。保留每次体验和原菜谱估计，允许更正。重复确认同一次做菜不能重复计数。
+
+**核心验收场景**
+
+| 用户经历或请求 | 预期结果 |
+| --- | --- |
+| 两盒豆腐分别周二、周五到期，周一和周四各需一盒 | 周一先用周二到期的那盒。若取消周一的菜，周四仍只计入周五到期的那盒 |
+| 冷冻牛肉 500 克，保质期留空 | 可以直接入库、参与排餐，不生成虚构的到期提醒 |
+| 用户想练习给肉片上浆 | 推荐关联该技法且符合本周限制的菜。只按菜谱计算餐数和食材，技法示例不重复计入购物清单 |
+| 冰箱有 5 个鸡蛋，两餐分别用 3 个和 4 个 | 全周只缺 2 个。生成菜单后实际库存仍为 5 个 |
+| 取消第二餐，第一餐实际用了 2 个鸡蛋 | 不再补买，确认实做后库存为 3 个，重复确认仍为 3 个 |
+| 冰箱有半颗想先吃掉的白菜，另有一道菜要新买整颗卷心菜 | 其他条件相当时，优先安排消耗白菜的菜，库存够用的食材无需搜索 |
+| 北美版菜谱推荐 Weee!，用户说周四才到货，周二要做 | 周二不依赖这批食材，优先考虑现有库存、其他渠道或调整餐次 |
+| 国内版菜谱的原料在家里都能找到 | 正常参与排餐，不因受众不同就替换食材或降低排序 |
+| 两道菜都用鲜香菇，只在蘑菇炒鸡蛋中确认换成白蘑菇 | 该餐显示调整后的用量和步骤，购物清单仍保留另一道菜所需的鲜香菇 |
+| 平替与饮食限制冲突，或替换后超出当晚时间 | 排除该方案，提示原因并提供其他可行选择 |
+| 周中很忙，周六想学一道新菜 | 周中只排符合限制的绿圈菜，周六安排一道有做法的黑圈菜 |
+| 做完新菜后说「还想再练一次」 | 记录这次体验，黑圈改为黄圈。以后确认熟练时改为绿圈，沿用同一条记录 |
+| 原菜谱写 25 分钟，用户实际用了 50 分钟，觉得困难 | 保存两组信息，下次显示个人实测 50 分钟、困难，并能解释依据 |
+| 下周每顿最多 30 分钟，只想做简单菜 | 全周排除这道菜。即使库存齐全或餐数不足也不自动加入 |
+| 某道菜只需 15 分钟，但用户觉得困难 | 仍然不能进入只做简单菜的餐次 |
+| 用户说周六有一小时，想再试一次 | 可以只调整周六，保留其他餐次，并提示上次的难点和改法 |
+| 用户后来反馈只用了 28 分钟，已经觉得简单 | 保留两次历史，更新个人耗时和难度，不自动标绿。确认熟练后再纳入忙周候选 |
+
+## 第 5 阶段　接入专用微信账号
+
+微信先只负责收菜谱链接。周计划讨论、库存修改和做后反馈在本地网页完成。使用独立个人账号，不把日常微信账号当作机器人账号。
+
+- 先验证个人账号支持的接入方式，不假定能使用公众号回调。评估 DeepSeek Harness 桌面操作方案，记录平台限制、依赖、运行环境、账号风险和是否值得接入的结论。
+- 用真实账号测试纯文本网址和原生链接分享。其他文字、图片、视频只简短提示发送链接。验证能否回复、确认收到和通知处理结果，不承诺即时回复。
+- 测试本地通知唤醒、定时补查、断线恢复和跨任务去重。分别验证登录状态、锁屏、休眠、漏通知和离线期间的消息。需要扫码或验证时在本地提示用户，恢复后继续。
+- 优先复用有效会话。只有客户端能保障凭据安全时，才允许通过当前用户的系统凭据库提供登录信息，否则由用户协助登录。密码、验证码、会话令牌和含凭据的截图不得进入提示词、日志、版本库或模型请求。事先说明云端处理屏幕内容的隐私风险，尽量缩小范围。
+- 仅在回复或去重确有需要时短暂使用发送者标识，入队前移除。应用不保存昵称、头像、发送者标识或原始消息，另行核对微信客户端自身的存储行为。
+
+**验收**　真实链接能触发菜谱提取并生成可核对的候选菜，漏收链接能补回，重复触发不会重复导入。确认账号风险、隐私和可靠性可接受后再正式接入。
+
+## 第 6 阶段　购物清单和购物车
+
+先按每餐份量和已确认的平替计算实际所需食材，再合并用量、扣除库存。根据本次搜索结果整理补买清单，注明最晚需要日期。供应未知的食材标为待确认。每次接入一个购物网站，只通过获准的接口或用户授权的浏览器操作添加商品。规格、品牌或替代关系不明确时先询问。
+
+### 购物账号与登录凭据
+
+- 查找公开商品信息无需登录。用户授权连接某个购物平台后，优先复用平台支持的授权或浏览器登录会话。需要验证码或重新登录时，由用户在平台页面完成。
+- 确需保存密码或授权令牌时，按平台和账号交给当前用户的操作系统凭据库保管。Windows 首选 [Windows 凭据管理器](https://support.microsoft.com/en-us/windows/security/credential-manager-in-windows)。凭据库不可用时请用户手动登录，不回退到明文文件。
+- 本地应用只记录平台、账号别名和凭据引用。只有对应的本地购物模块可以为已授权的操作取用凭据。模型只接收登录状态和必要的商品信息。密码、验证码、Cookie 和令牌不得写入用户偏好、菜谱数据库、项目文件（包括 `.env`）、日志、截图或模型上下文。
+- 用户可以断开单个平台，移除应用保存的凭据和会话引用。项目中的 `.env` 仅用于开发配置，如本地试验的 DeepSeek API 密钥。可提交的 `.env.example` 只能放占位符。
+
+**验收**　用户明确发起后才能添加商品，操作止于购物车供用户核对，绝不提交订单或付款。用测试账号验证登录、会话过期和断开连接，检查项目文件、日志和模型请求均无购物凭据。断开连接后，助手不能继续使用该账号。
+
+## 数据记录与测试
+
+| 记录 | 用途 |
+| --- | --- |
+| `Recipe` | 每道菜的唯一记录，含菜名、别名、熟练度（未尝试、需练习、已熟练）、做法、原始估计、食材、工具、标签和媒体。无需网址 |
+| `Technique` | 独立的烹饪技法，记录名称、适用食材、厨具、步骤、成功标志和常见错误 |
+| `RecipeTechnique` | 关联菜谱和技法，可标注对应步骤。一道菜可以用到多个技法，一个技法也可以用于多道菜 |
+| `RecipeIngredient` | 某道菜的一项食材或调料，记录用量、单位、是否必需 |
+| `IngredientSubstitution` | 关联到具体菜谱的食材项，记录平替、用量、步骤变化、风味差异和建议来源 |
+| `CookingEvent` | 一次确认的实做经历，包括实际使用的平替、效果、耗时、主观难度和改进建议 |
+| `InventoryItem` | 每批食材的名称、余量、单位、存放位置、更新时间、可选的保质期到期日和优先使用提示 |
+| `MealPlan` 和餐次明细 | 当周限制、每餐选择、份量、确认的平替、推荐依据和修改版本 |
+| `IngestionJob`、`PlanJob` | 后台导入、排餐任务及重试状态 |
+
+- 自动测试覆盖网址解析、跨文件和跨任务去重、同菜合并、合集拆分、无链接录入、熟练度切换、结构化字段校验、做菜次数、忙周筛选、库存增减与盘点、全周用量分配、实耗去重、对话换菜、计划版本、微信会话恢复与禁止结账。
+- 将外部网页和模型输出视为不可信输入。抓取前校验网址，拦截指向私有网络的请求，限制下载量、文件大小和处理时间。服务密钥留在版本库外。
+- 只向模型提供当前任务必需的内容。提取时仅提供必要的来源和正文，排餐时仅提供相关菜谱、食材余量、偏好和经验。不得发送微信身份、消息元数据或无关收藏，日志中不记录敏感内容。
+
+## 接下来先做什么
+
+优先用更多类型的影片验证下面的采样实验，尤其是快剪、纯旁白、宠物插段和技法类。按笔记 ID 匹配样本，避免链接列表过滤后行号改变。
+
+### 第二轮实测　均匀抽帧与分段加密
+
+两条真实视频均用 Flash、关闭思考、仅传截图与时间点。先在本地约每半秒截一张，人工确认循环播放的边界。均匀组取等时段中点，加密组先用 12 张标记各段，再按配方、操作、展示和无关内容分配采样密度，并保留首尾。两组的差异也包含首尾保护，无法单独归因于分类。每种配置仅跑一次，结果用于发现遗漏，不代表普遍准确率。
+
+| 样本 | 结果 |
+| --- | --- |
+| 番茄肥牛烩饭，约 0.8–49.8 秒 | 8 张均匀组漏番茄。加密 16 张把欧芹写成黑胡椒。两组 24 张均漏盖锅盖。均匀 48 张覆盖本轮核对点，加密 48 张仍漏盖锅盖 |
+| 酸奶洋葱炸鸡，约 6.6–125.2 秒，开头展示未纳入对照 | 加密 8 张把 8–12 小时误读为 1–2 小时。加密 16 张未通过分类校验。均匀 24 张漏腌制时长，加密 24 张漏帕玛森。约 87 秒的厨具广告同时给出烤制参数 |
+
+本轮共 16 次请求，含 2 次粗筛和 1 次格式不合格的输出。按 [DeepSeek 谷时价格](https://api-docs.deepseek.com/quick_start/pricing/)和返回的用量估算约 0.02121 美元。粗筛一次约 0.000397 美元。浏览器本次未取得可读音轨，未进行语音识别实测。[DeepSeek ASR](https://api-docs.deepseek.com/zh-cn/guides/asr/) 返回整段转写和时长，不能直接提供逐句定位。
+
+下一轮先试 16–24 张均匀采样，额外保留片尾配方卡。对短动作、用量、时长、温度和前后不连贯处补邻帧。广告若同时展示做法仍要保留。已有带时间字幕时直接利用，不依赖平台专属 AI。把模型原文和画面交给用户核对后再入库。
+
+### 后续开发
+
+1. 先用几道会做的家常菜和想学的菜验证无链接建档、状态切换和按菜名查询，再用同一道菜的多个来源验证合并。
+2. 扩展 `extract_links.py`，对现有两份导出做跨文件去重并生成导入摘要，用当前样本验证合并去重前后统计，349 条不同笔记中保留 348 条。
+3. 从去重结果中抽取一小批，核对菜谱相关性、正文可读性、耗时和难度。记录缺失信息，先手动补齐一批可排餐的菜谱。
+4. 搭建本地应用，用这批菜谱跑通第 4 阶段的核心验收场景，验证冰箱余量和上周做饭体验能改变下周菜单，换菜后补买量随之更新。

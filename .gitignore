@@ -1,0 +1,8 @@
+/raw_data/
+/extracted_links/
+/USER_PREFERENCES.md
+.env
+.env.*
+!.env.example
+/.recipe-test/
+__pycache__/
