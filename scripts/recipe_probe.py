@@ -57,8 +57,11 @@ PROMPT = (
     + "。技法数组中的每一项结构为" + json.dumps(TECHNIQUE, ensure_ascii=False)
     + "。分类只能是菜谱、技法、混合、无关、待确认。理由简述依据。"
     "以做出一道具体成品为目标的是菜谱。教授可复用操作的是技法，例如给肉片上浆。"
-    "只用某道菜示范技巧时，菜谱数组留空。普通步骤无需单列技法。"
-    "既讲完整菜谱又专门讲解可复用技法时选混合，用关联技法数组引用本次提取的技法名称。"
+    "主要产物是后续烹饪使用的基础制备（例如熬高汤、制作底料）也归技法。直接食用的汤品归菜谱。"
+    "综合可见食材、连续操作和成品判断。戏仿叙事、食材化名不改变实际烹饪内容，不能凭标题编造步骤。"
+    "没有烹饪教学的娱乐等内容归无关，素材无法读取或证据不够归待确认。"
+    "同一技巧用不同食材反复演示时合并为一项，提炼共同操作和必要差异，勿逐帧复述。依据限一句。只用某道菜示范技巧时，菜谱数组留空。普通步骤无需单列技法。"
+    "先判断整体教学目标。反复更换食材、器具验证同一原理，或用多个例子展示操作效果时，一律归技法，菜谱数组为空。即使示范食材能吃、看起来像一道菜或展示了成品，也只作为适用食材和成功标志。只有作者独立教授完整菜品且另有专门技法教学时才选混合，用关联技法数组引用本次提取的技法名称。"
     "多道菜或多个技法分项列出。无关或证据不足时分别选无关或待确认，两数组均留空。"
     + "。依据写原文短句、字幕或画面秒数。读出画面内的字幕，按实际顺序整理。"
     "不要根据常识补全。商品售价和包装规格不能作为菜谱用量。只有成品图时不推断做法。未知字段用 null 或空数组，"
@@ -139,13 +142,51 @@ def make_payload(content, images):
     if len(clean) > 16000:
         raise ValueError("正文和字幕合计超出 16000 字符，请截取单道菜的部分")
     blocks = [{"type": "text", "text": clean.strip() or "请根据图片提取。"}]
-    for label, path in images:
+    for number, (label, path) in enumerate(images, 1):
         data = base64.b64encode(path.read_bytes()).decode("ascii")
-        blocks.extend([{"type": "text", "text": label},
+        blocks.extend([{"type": "text", "text": f"图{number}，{label}"},
                        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + data}}])
+    prompt = PROMPT
+    if images:
+        prompt += (
+            "每道菜增加「成品图号」，从片头或片尾等画面中选一张清晰展示最终成品的图。"
+            "菜谱和技法的每个步骤可增加「完成图号」及「可见状态」。尤其关注翻炒、收汁、"
+            "勾芡等技法，选该步完成且下一步尚未开始的清晰画面，简述肉眼可见的颜色、质地等。"
+            "按画面判断，字幕可能提前。不要用刚下锅、动作中途、广告或其他菜的画面凑数。"
+            "图号只能填所给图片的整数编号，从1开始，缺少合适画面时填null。"
+            "核对图号与可见状态，拼图引用整页图号，禁止用步骤序号代替图号。"
+        )
     return {"model": MODEL, "thinking": {"type": "disabled"}, "messages": [
-        {"role": "system", "content": PROMPT}, {"role": "user", "content": blocks}],
+        {"role": "system", "content": prompt}, {"role": "user", "content": blocks}],
         "response_format": {"type": "json_object"}, "max_tokens": 2400}
+
+
+def save_photos(draft, payload, out):
+    """仅从本次实际提交的图片中保存成品和步骤完成图，草稿使用相对路径。"""
+    blocks = payload["messages"][1]["content"]
+    pictures = [b["image_url"]["url"] for b in blocks if b["type"] == "image_url"]
+    labels = [blocks[i-1]["text"] for i, b in enumerate(blocks) if b["type"] == "image_url"]
+
+    def attach(item, field, filename):
+        number = item.pop(field + "号", None)
+        item.pop(field, None)
+        item.pop(field + "来源", None)
+        if type(number) is not int or not 1 <= number <= len(pictures):
+            return
+        path = out / "photos" / filename
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(base64.b64decode(pictures[number-1].split(",", 1)[1]))
+        item[field] = path.relative_to(out).as_posix()
+        item[field + "来源"] = labels[number-1]
+
+    for category, prefix in (("菜谱", "recipe"), ("技法", "technique")):
+        for i, entry in enumerate(draft[category], 1):
+            stem = f"{prefix}-{i:02d}"
+            if category == "菜谱":
+                attach(entry, "成品图", stem + "-dish.jpg")
+            for j, step in enumerate(entry["步骤"], 1):
+                if isinstance(step, dict):
+                    attach(step, "完成图", f"{stem}-step-{j:02d}.jpg")
 
 
 def api_key():
@@ -184,6 +225,12 @@ def send(payload, out, *, scan=False):
     draft = json.loads(choice["message"]["content"])
     if not scan:
         validate_draft(draft)
+        if draft["分类"] == "无关":
+            (out / "skipped.json").write_text(json.dumps(
+                {"分类": "无关", "理由": draft["理由"]}, ensure_ascii=False), encoding="utf-8")
+            print("无关内容，跳过建档。")
+            return draft
+        save_photos(draft, payload, out)
     (out / ("scan.json" if scan else "draft.json")).write_text(
         json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8")
     return draft
@@ -208,6 +255,10 @@ def main():
     if args.video:
         images, subtitles = prepare(args.video, out, args.frames, args.audio)
     if args.shots:
+        for path in sorted(args.shots.glob("page-*.jpg")):
+            match = re.fullmatch(r"page-(\d+)\.jpg", path.name)
+            if match and path.is_file() and not path.is_symlink():
+                images.append((f"第{int(match[1])}页", path))
         for path in sorted(args.shots.glob("shot-*.jpg")):
             match = re.fullmatch(r"shot-\d{2}-(\d+\.\d{3})\.jpg", path.name)
             if match and path.is_file() and not path.is_symlink():
@@ -223,7 +274,7 @@ def main():
         parser.error("没有可分析的输入")
     payload = make_payload(content, images)
     if args.text and args.shots:
-        payload["max_tokens"] = 3800
+        payload["max_tokens"] = 6000 if len(content) > 3000 else 3800
     print(out, "frames:", len(images), "text chars:", len(content),
           "local WAV:", (out / "audio.wav").exists())
     if args.send:

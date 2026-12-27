@@ -34,6 +34,8 @@ Choose the grocery sites you use. What2Eat can find the ingredients needed for y
 
 ## How it fits together
 
+See [菜谱识别架构](architecture.md) for the current OCR, image selection, and DeepSeek Flash workflow.
+
 - **WeChat interface:** Share links, update inventory, discuss meal plans, and tell the assistant what you cooked.
 - **Python backend:** Coordinates recipe collection, inventory, cooking history, meal planning, and grocery workflows.
 - **Local web app:** Search, browse, and edit your recipe collection and its details.

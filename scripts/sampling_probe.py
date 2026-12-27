@@ -49,6 +49,8 @@ def run(shots, out, scan=False):
     names = [p.name for _, p in shots]
     manifest = out / "frames.json"
     result = out / ("scan.json" if scan else "draft.json")
+    if not scan and (out / "skipped.json").exists():
+        result = out / "skipped.json"
     if manifest.exists() and json.loads(manifest.read_text()) != names:
         raise ValueError("样本已改变，请使用新输出目录")
     if result.exists():

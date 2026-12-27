@@ -2,6 +2,7 @@
 
 import argparse
 import math
+import json
 from pathlib import Path
 import tempfile
 from urllib.parse import urlsplit
@@ -9,8 +10,23 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, Error
 
 
-def timeline(video, folder, interval=0.5, limit=360):
+def timeline(video, folder, interval=0.5, limit=360, smart=False):
     """Sample one playback, including streams whose duration is infinite."""
+    if __package__:
+        from .subtitle_frames import CaptionGate, LoopDetector, boxes_for, decode, refine
+    else:
+        from subtitle_frames import CaptionGate, LoopDetector, boxes_for, decode, refine
+    gate, loop = CaptionGate(), LoopDetector()
+    records = []
+    captured = []
+    if smart:
+        if __package__:
+            from .ocr_probe import caption_loop, prepare_review
+        else:
+            from ocr_probe import caption_loop, prepare_review
+        from rapidocr_onnxruntime import RapidOCR
+        video.evaluate("v => v.pause()")
+        engine = RapidOCR(intra_op_num_threads=4, inter_op_num_threads=1)
     video.evaluate("""v => {
         v.loop = false; v.muted = true;
         if (v.seekable.length && v.seekable.start(0) < 0.5) v.currentTime = 0;
@@ -34,12 +50,52 @@ def timeline(video, folder, interval=0.5, limit=360):
         if status != "capture":
             print(status, round(t, 2), "frames", i, flush=True)
             break
-        video.screenshot(path=folder / f"shot-{i:04d}-{t:.3f}.jpg",
-                         type="jpeg", quality=88, timeout=5000)
+        preview = video.screenshot(type="jpeg", quality=88, scale="css", timeout=5000)
+        image = decode(preview)
+        cut = loop.observe(t, image)
+        name = f"shot-{i:04d}-{t:.3f}.jpg"
+        if smart and cut is None:
+            if not gate.changed(t, image):
+                if records and t - records[-1]["time"] < 1.5:
+                    previous = t
+                    continue
+                # Preserve occasional silent actions even with unchanged captions.
+                lines = []
+            else:
+                video.evaluate("v => v.pause()")
+                t = video.evaluate("v => v.currentTime")
+                name = f"shot-{i:04d}-{t:.3f}.jpg"
+                preview = video.screenshot(type="jpeg", quality=90, scale="css", timeout=5000)
+                image = decode(preview)
+                result, _ = engine(image, use_cls=False)
+                gate.update(t, image, boxes_for(result, image.shape[1], image.shape[0]))
+                detail = image
+                if result:
+                    detail = decode(video.screenshot(type="jpeg", quality=90, scale="device", timeout=5000))
+                lines = refine(engine, result, image, detail)
+                video.evaluate("v => v.play()")
+            records.append({"file": name, "time": t, "lines": lines})
+            if lines:
+                cut = caption_loop(records)
+        if cut is not None:
+            print(f"检测到重复片段，保留 {cut:.2f} 秒前的内容。")
+            records = [r for r in records if r["time"] < cut]
+            # Only separate files written by this run, never alter the source video.
+            for path in captured:
+                if float(path.stem.split("-")[-1]) >= round(cut, 3):
+                    (folder / "repeat").mkdir(exist_ok=True)
+                    path.rename(folder / "repeat" / path.name)
+            break
+        (folder / name).write_bytes(preview)
+        captured.append(folder / name)
         previous = t
     else:
         print("sampling limit reached")
     video.evaluate("v => v.pause()")
+    if smart and records:
+        (folder / "ocr-raw.jsonl").write_text(
+            "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in records), encoding="utf-8")
+        prepare_review(records, folder, folder, 12)
 
 
 def capture(video, folder, count):
@@ -92,32 +148,41 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test-video", type=Path, help="offline local MP4 test")
     parser.add_argument("--frames", type=int, choices=range(1, 13), default=8)
-    parser.add_argument("--timeline", action="store_true", help="local half-second sampling, max 360 frames")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--timeline", action="store_true", help="local half-second sampling, max 360 frames")
+    modes.add_argument("--smart", action="store_true", help="detect changed captions and re-read at device resolution")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1] / ".recipe-test"
     root.mkdir(exist_ok=True)
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome", headless=bool(args.test_video))
-        context = browser.new_context(accept_downloads=False)
+        context = browser.new_context(accept_downloads=False, device_scale_factor=2 if args.smart else 1)
         page = context.new_page()
         if args.test_video:
             page.goto(args.test_video.resolve().as_uri())
             page.wait_for_function("document.querySelector('video')?.readyState >= 2")
         else:
-            input("请在新窗口粘贴小红书公开分享链接，无需登录。播放后关闭弹窗并回到终端按回车。无法播放请按 Ctrl+C。")
+            input("请打开小红书或 Instagram 公开帖子，关闭弹窗，视频点播放，图文停在第一页，再按回车。")
             pages = [p for p in context.pages if urlsplit(p.url).hostname in
-                     {"www.xiaohongshu.com", "www.rednote.com"} and
+                     {"www.xiaohongshu.com", "www.rednote.com", "www.instagram.com"} and
                      p.evaluate("document.visibilityState === 'visible'")]
             if len(pages) != 1:
-                raise ValueError("请只保留一个可见的小红书笔记页。")
+                raise ValueError("请只保留一个可见的帖子页。")
             page = pages[0]
         videos = page.locator("video:visible").all()
+        if args.smart and not videos and page.locator(".note-slider-img img").count():
+            if __package__:
+                from .post_probe import picture_post
+            else:
+                from post_probe import picture_post
+            picture_post(page, Path(tempfile.mkdtemp(dir=root, prefix="post-")))
+            return
         if len(videos) != 1:
             raise ValueError("未找到唯一可见播放器，未截图。")
         folder = Path(tempfile.mkdtemp(dir=root, prefix="browser-"))
         print(folder)
-        if args.timeline:
-            timeline(videos[0].element_handle(), folder)
+        if args.timeline or args.smart:
+            timeline(videos[0].element_handle(), folder, smart=args.smart)
         else:
             capture(videos[0].element_handle(), folder, args.frames)
         browser.close()

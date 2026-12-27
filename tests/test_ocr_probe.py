@@ -2,7 +2,7 @@
 
 import unittest
 
-from scripts.ocr_probe import keyframes, subtitles
+from scripts.ocr_probe import caption_loop, keyframes, subtitles
 
 
 def frame(t, text):
@@ -10,6 +10,21 @@ def frame(t, text):
 
 
 class OCRTest(unittest.TestCase):
+    def test_loop_requires_three_ordered_captions(self):
+        phrases = ["番茄肥牛芝士饭", "准备一颗洋葱", "加入半勺蚝油"]
+        rows = [frame(i*2, s) for i, s in enumerate(phrases)]
+        replay = [frame(41+i*2.3, s) for i, s in enumerate(phrases)]
+        self.assertIsNone(caption_loop(rows + replay[:2]))
+        self.assertEqual(caption_loop(rows + replay), 41)
+
+    def test_disagreeing_reread_preserves_original(self):
+        row = frame(1, "冷藏8到12小时")
+        row["lines"][0]["original"] = "冷藏日到12小时"
+        text = subtitles([row])
+        self.assertIn("数字待核", text)
+        self.assertIn("8到12", text)
+        self.assertIn("日到12", text)
+
     def test_merge_neighbours_keep_later_occurrences(self):
         text = subtitles([frame(0, "Add sugar"), frame(.5, "Add sugar"),
                           frame(4, "Add sugar"), frame(5, "300")])
