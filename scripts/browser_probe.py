@@ -20,19 +20,24 @@ def timeline(video, folder, interval=0.5, limit=360, smart=False):
     records = []
     captured = []
     if smart:
+        case = folder
+        folder = case / "screenshots"
+        folder.mkdir()
         if __package__:
-            from .ocr_probe import caption_loop, prepare_review
+            from .ocr_probe import caption_loop, prepare_review, recover_empty
         else:
-            from ocr_probe import caption_loop, prepare_review
+            from ocr_probe import caption_loop, prepare_review, recover_empty
         from rapidocr_onnxruntime import RapidOCR
         video.evaluate("v => v.pause()")
         engine = RapidOCR(intra_op_num_threads=4, inter_op_num_threads=1)
-    video.evaluate("""v => {
+    video.evaluate("""(v, smart) => {
         v.loop = false; v.muted = true;
+        if (smart) v.playbackRate = 2;
         if (v.seekable.length && v.seekable.start(0) < 0.5) v.currentTime = 0;
         v.play().catch(() => {});
-    }""")
+    }""", smart)
     previous = -1
+    opening_preview = None
     for i in range(limit):
         target = max(0.05, previous + interval - 0.025)
         t, status = video.evaluate("""(v, [target, previous]) => new Promise(resolve => {
@@ -47,11 +52,22 @@ def timeline(video, folder, interval=0.5, limit=360, smart=False):
             };
             poll();
         })""", [target, previous])
+        if i and i % 100 == 0:
+            print(f"已检查 {i} 帧，视频时间 {t:.1f} 秒", flush=True)
+        if smart and status == "stalled":
+            raise ValueError("视频播放停滞")
         if status != "capture":
             print(status, round(t, 2), "frames", i, flush=True)
             break
         preview = video.screenshot(type="jpeg", quality=88, scale="css", timeout=5000)
         image = decode(preview)
+        if smart:
+            if i == 0:
+                opening_preview = preview
+            elif preview != opening_preview:
+                opening_preview = None
+            elif i >= 20:
+                raise ValueError("播放器画面持续静止，请检查封面是否遮挡")
         cut = loop.observe(t, image)
         name = f"shot-{i:04d}-{t:.3f}.jpg"
         if smart and cut is None:
@@ -93,9 +109,10 @@ def timeline(video, folder, interval=0.5, limit=360, smart=False):
         print("sampling limit reached")
     video.evaluate("v => v.pause()")
     if smart and records:
-        (folder / "ocr-raw.jsonl").write_text(
+        recover_empty(records, folder, engine)
+        (case / "ocr-raw.jsonl").write_text(
             "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in records), encoding="utf-8")
-        prepare_review(records, folder, folder, 12)
+        prepare_review(records, folder, case, 12, announce=False)
 
 
 def capture(video, folder, count):
@@ -144,6 +161,45 @@ def capture(video, folder, count):
                          type="jpeg", quality=85, timeout=5000)
 
 
+def collect_page(page, root, name=None):
+    """单条预览和批处理共用的采集入口，成功后才发布样本目录。"""
+    videos = page.locator("video:visible").all()
+    with tempfile.TemporaryDirectory(dir=root, prefix=".work-") as work:
+        case = Path(work) / "data"
+        case.mkdir()
+        if len(videos) == 1:
+            if __package__:
+                from .video_context import inspect_video
+            else:
+                from video_context import inspect_video
+            video = videos[0].element_handle()
+            info = inspect_video(video)
+            print(info.report())
+            timeline(video, case, smart=True, limit=1200)
+            if info.captions or info.summary:
+                transcript = case / "subtitles.txt"
+                transcript.write_text(info.combine(transcript.read_text(encoding="utf8")), encoding="utf8")
+        elif not videos and page.locator(".note-slider-img img").count():
+            if __package__:
+                from .post_probe import picture_post
+            else:
+                from post_probe import picture_post
+            picture_post(page, case)
+        else:
+            raise ValueError("无法定位唯一视频或图文轮播")
+        if not any((case / "selected").glob("*.jpg")):
+            raise ValueError("未采集到可用画面")
+        final = root / (name or Path(work).name.replace(".work-", "case-", 1))
+        if final.exists():
+            raise FileExistsError(final)
+        case.rename(final)
+        return final
+
+
+def print_review(case):
+    print(f'本地预览：python scripts/recipe_probe.py --text "{case / "subtitles.txt"}" --shots "{case / "selected"}"')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test-video", type=Path, help="offline local MP4 test")
@@ -169,20 +225,17 @@ def main():
             if len(pages) != 1:
                 raise ValueError("请只保留一个可见的帖子页。")
             page = pages[0]
-        videos = page.locator("video:visible").all()
-        if args.smart and not videos and page.locator(".note-slider-img img").count():
-            if __package__:
-                from .post_probe import picture_post
-            else:
-                from post_probe import picture_post
-            picture_post(page, Path(tempfile.mkdtemp(dir=root, prefix="post-")))
+        if args.smart:
+            case = collect_page(page, root)
+            print_review(case)
             return
+        videos = page.locator("video:visible").all()
         if len(videos) != 1:
             raise ValueError("未找到唯一可见播放器，未截图。")
         folder = Path(tempfile.mkdtemp(dir=root, prefix="browser-"))
         print(folder)
-        if args.timeline or args.smart:
-            timeline(videos[0].element_handle(), folder, smart=args.smart)
+        if args.timeline:
+            timeline(videos[0].element_handle(), folder)
         else:
             capture(videos[0].element_handle(), folder, args.frames)
         browser.close()

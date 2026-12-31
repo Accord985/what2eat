@@ -58,36 +58,85 @@ def caption_loop(records):
         if row["time"] - records[0]["time"] > 12:
             break
         candidates = [key(line["text"]) for line in row["lines"]]
-        phrase = max((s for s in candidates if len(s) >= 6 and "copyright" not in s),
-                     key=len, default="")
-        if phrase and all(not similar(phrase, old) for _, old in opening):
-            opening.append((row["time"], phrase))
+        for phrase in sorted(candidates, key=len, reverse=True):
+            if len(phrase) >= 6 and "copyright" not in phrase and all(
+                    not similar(phrase, old) for _, old in opening):
+                opening.append((row["time"], phrase))
+                break
     if len(opening) < 3:
         return None
     for index, row in enumerate(records):
         offset = row["time"] - opening[0][0]
         if offset < 12:
             continue
-        matched = 0
-        for later in records[index:]:
-            t, phrase = opening[matched]
-            error = later["time"] - t - offset
-            if error > 2.5:
+        if not any(similar(key(line["text"]), opening[0][1]) for line in row["lines"]):
+            continue
+        # 首句重现后允许跳过漏读的一行，仍需另两句按原顺序和近似间隔出现。
+        matched = cursor = 1
+        for later in records[index+1:]:
+            if later["time"] > opening[-1][0] + offset + 2.5:
                 break
-            if abs(error) <= 2.5 and any(similar(key(line["text"]), phrase) for line in later["lines"]):
-                matched += 1
-                if matched >= 3:
-                    return row["time"]
-            elif not matched:
-                break
+            for j in range(cursor, min(cursor + 2, len(opening))):
+                t, phrase = opening[j]
+                if abs(later["time"] - t - offset) <= 2.5 and any(
+                        similar(key(line["text"]), phrase) for line in later["lines"]):
+                    matched += 1
+                    cursor = j + 1
+                    if matched >= 3:
+                        return row["time"]
+                    break
     return None
+
+
+def recover_empty(records, source, engine):
+    """有字幕的视频中，对未读到文字的留存帧放大复读一次，找回短字幕。"""
+    import cv2
+
+    if not any(r["lines"] for r in records):
+        return
+    for row in records:
+        if row["lines"]:
+            continue
+        image = cv2.imread(str(source / row["file"]), cv2.IMREAD_COLOR)
+        if image is None:
+            raise ValueError(f"无法读取 {row['file']}")
+        result, _ = engine(cv2.resize(image, None, fx=1.7, fy=1.7), use_cls=False)
+        row["lines"] = [
+            {"text": text.strip(), "confidence": round(float(score), 3), "recovered": True}
+            for _, text, score in result or [] if text.strip() and score >= .75
+        ]
+
+
+def clean_records(records):
+    """只过滤合并稿中的噪声，原始 OCR 保留。中文视频才过滤孤立的拉丁字母碎片。"""
+    chinese = sum(any(re.search(r"[㐀-鿿]", l["text"]) for l in r["lines"])
+                  for r in records)
+    dominant = chinese >= 5 and chinese * 2 > sum(bool(r["lines"]) for r in records)
+    for row in records:
+        lines = []
+        for line in row["lines"]:
+            text = line["text"].strip()
+            if dominant and re.fullmatch(r"[a-zA-Z ]+", text):
+                if (len(text) <= 4 or text.isupper()) and not re.fullmatch(
+                        r"g|mg|kg|ml|l|oz|lb|tbsp|tsp|cup|min|sec|salt|oil|egg|milk|rice|soy|beef|tofu|fish|pork|sugar|water|flour", text, re.I):
+                    continue
+            if re.fullmatch(r"\d{1,2}:\d\d[.:]\d{2}", text):
+                continue
+            # 同一画面同时读到正确数字和形似字母时，用初读与另一行相互印证。
+            original = line.get("original")
+            if original and any(other["text"] == original for other in row["lines"]) and (
+                    re.search(r"\d", original) and not re.search(r"[a-zA-Z]", original)
+                    and re.search(r"\d[a-zA-Z]", text)):
+                continue
+            lines.append(line)
+        yield {**row, "lines": lines}
 
 
 def subtitles(records):
     """Keep adjacent repeats together, retaining disagreements about quantities."""
     groups = []
     active = []
-    for row in records:
+    for row in clean_records(records):
         t = row["time"]
         active = [g for g in active if t - g["end"] <= 1.25]
         for line in row["lines"]:
@@ -134,13 +183,13 @@ def completion_frames(records, limit):
     candidates = []
     for i, row in enumerate(records):
         text = "".join(line["text"] for line in row["lines"])
-        if not re.search(r"翻炒|炒至|炒香|炒匀|煸炒|收汁|勾芡|浓稠|变色|金黄|打发|起泡|出膜|上浆|挂糊|乳化|定型|拉丝|融化|搅拌|翻面|锅中滑动|出锅|stir.fry|thicken|golden brown", text, re.I):
+        if not re.search(r"翻炒|炒至|炒香|炒匀|煸炒|收汁|勾芡|浓稠|变色|金黄|打发|起泡|出膜|上浆|挂糊|乳化|定型|拉丝|融化|搅拌|翻面|锅中滑动|出锅|完成|无需等待|不需要等待|stir.fry|thicken|golden brown", text, re.I):
             continue
         if re.search(r"专营店|旗舰店|[元￥]|\d+\.\d+r", text):
             continue
         end = row
         # 例如“煮至浓稠，加入米饭”，后面的画面可能已经是下一步。
-        if not re.search(r"锅中滑动|出锅|[，,、再后].*(加入|倒入|放入|盛出|下锅)", text):
+        if not re.search(r"锅中滑动|出锅|完成|等待|[，,、再后].*(加入|倒入|放入|盛出|下锅)", text):
             for later in records[i+1:]:
                 if later["time"] - row["time"] > 4.5:
                     break
@@ -148,7 +197,7 @@ def completion_frames(records, limit):
                 if other and not similar(key(text), key(other)):
                     break
                 end = later
-        priority = 0 if re.search(r"炒|煸|勾芡|收汁|浓稠|变色|金黄|锅中滑动|出锅", text) else 1
+        priority = 0 if re.search(r"炒|煸|勾芡|收汁|浓稠|变色|金黄|锅中滑动|出锅|完成|等待", text) else 1
         candidates.append((priority, end))
     chosen = []
     for _, row in sorted(candidates, key=lambda item: item[0]):
@@ -220,7 +269,7 @@ def main():
     prepare_review(records, args.folder, out, args.frames)
 
 
-def prepare_review(records, source, out, count):
+def prepare_review(records, source, out, count, *, announce=True):
     visual_changes(records, source)
     text = subtitles(records)
     (out / "subtitles.txt").write_text(text, encoding="utf-8")
@@ -228,6 +277,8 @@ def prepare_review(records, source, out, count):
     selected.mkdir()
     for i, row in enumerate(keyframes(records, count)):
         shutil.copyfile(source / row["file"], selected / f"shot-{i:02d}-{row['time']:.3f}.jpg")
+    if not announce:
+        return
     print(f"本地预览 {out}，字幕 {len(text)} 字符，未上传。")
     caption = f'--text "{out / "subtitles.txt"}" ' if text else ""
     print(f'python scripts/recipe_probe.py {caption}--shots "{selected}"')

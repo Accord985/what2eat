@@ -48,7 +48,7 @@ def mask(image):
 def boxes_for(result, width, height):
     boxes = []
     for points, text, _ in result or []:
-        if len(text.strip()) < 3 or "COPYRIGHT" in text.upper():
+        if not text.strip() or "COPYRIGHT" in text.upper():
             continue
         x, y, w, h = cv2.boundingRect(np.array(points, dtype=np.float32))
         boxes.append((max(0, x-3), max(0, y-2), min(width, x+w+3), min(height, y+h+2)))
@@ -66,7 +66,7 @@ class CaptionGate:
 
     def changed(self, t, preview):
         # Re-detect periodically even when text moved outside the old boxes.
-        if self.time is None or t-self.time >= 4 or not self.boxes:
+        if self.time is None or t-self.time >= 2 or not self.boxes:
             return True
         current = mask(preview)
         if current.shape != self.last.shape:

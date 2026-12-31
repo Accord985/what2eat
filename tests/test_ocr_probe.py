@@ -10,6 +10,26 @@ def frame(t, text):
 
 
 class OCRTest(unittest.TestCase):
+    def test_noise_filter_preserves_digits_units_and_raw_records(self):
+        rows = [frame(i, text) for i, text in enumerate(
+            ["先煎蛋", "等它凝固", "FOTILE", "翻面", "30秒", "转小火", "油温", "emis", "ml"])]
+        rows[0]["lines"].extend([
+            {"text": "903C不粘法", "original": "9030不粘法", "confidence": .97},
+            {"text": "9030不粘法", "confidence": .90}])
+        text = subtitles(rows)
+        for noise in ("FOTILE", "emis", "903C"):
+            self.assertNotIn(noise, text)
+        for valid in ("30秒", "ml", "9030不粘法", "翻面"):
+            self.assertIn(valid, text)
+        self.assertEqual(rows[2]["lines"][0]["text"], "FOTILE")
+        self.assertIn("FOTILE", subtitles([frame(0, "FOTILE")]))
+
+    def test_loop_with_an_ocr_error_in_the_middle(self):
+        opening = ["还有人铁锅一用就粘吗", "告诉你们一个方法", "903C不粘法", "这个是我提出来的啊"]
+        rows = [frame(i, s) for i, s in enumerate(opening)]
+        rows += [frame(i+150, s.replace("903C", "9030")) for i, s in enumerate(opening)]
+        self.assertEqual(caption_loop(rows), 150)
+
     def test_loop_requires_three_ordered_captions(self):
         phrases = ["番茄肥牛芝士饭", "准备一颗洋葱", "加入半勺蚝油"]
         rows = [frame(i*2, s) for i, s in enumerate(phrases)]

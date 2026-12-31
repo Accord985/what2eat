@@ -5,4 +5,5 @@
 .env.*
 !.env.example
 /.recipe-test/
+/.recipe-archive/
 __pycache__/

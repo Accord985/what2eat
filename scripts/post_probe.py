@@ -18,12 +18,14 @@ def picture_post(page, folder):
     if not total:
         raise ValueError("无法确认图文页数，未提交。")
     shots = []
+    screenshots = folder / "screenshots"
+    screenshots.mkdir()
     for index in range(total):
         page.wait_for_function("""n => {
             const img = document.querySelector('.swiper-slide-active .note-slider-img img');
             return img && img.naturalWidth && Number(img.closest('.swiper-slide').dataset.swiperSlideIndex) === n;
         }""", arg=index, timeout=6000)
-        path = folder / f"page-{index+1:03d}.jpg"
+        path = screenshots / f"page-{index+1:03d}.jpg"
         # 单独显示已加载的图片，避免翻页控件及悬浮放大镜遮住配方。
         url = active.evaluate("img => img.currentSrc")
         if not url.startswith("https://"):
@@ -64,10 +66,9 @@ def picture_post(page, folder):
         text.append(f"第{i}页")
         text.extend(line["text"] for line in row["lines"])
         if i <= 12:
-            (selected / row["file"]).write_bytes((folder / row["file"]).read_bytes())
+            (selected / row["file"]).write_bytes((screenshots / row["file"]).read_bytes())
     caption = page.locator("#detail-desc").first
     if caption.count():
         text.append(caption.inner_text())
     transcript = folder / "subtitles.txt"
     transcript.write_text("\n".join(text), encoding="utf-8")
-    print(f'共 {total} 页，已本地识别。预览命令：python scripts/recipe_probe.py --text "{transcript}" --shots "{selected}"')

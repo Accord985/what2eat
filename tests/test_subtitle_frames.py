@@ -19,9 +19,25 @@ class SubtitleFrameTests(unittest.TestCase):
         self.gate.update(0, frame, [(10, 45, 70, 60)])
         frame[:40] = 220
         self.assertFalse(self.gate.changed(.5, frame))
-        self.assertTrue(self.gate.changed(4, frame))
+        self.assertTrue(self.gate.changed(2, frame))
         frame[50:55, 15:65:2] = 0
         self.assertTrue(self.gate.changed(1, frame))
+
+    def test_recover_short_caption_only_from_empty_frame(self):
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+        from scripts.ocr_probe import recover_empty
+        from scripts.subtitle_frames import boxes_for
+        hit = [[[0, 0], [10, 0], [10, 10], [0, 10]], "盐", .996]
+        self.assertTrue(boxes_for([hit], 40, 40))
+        engine = Mock(return_value=([hit], None))
+        records = [{"file": "a.jpg", "lines": [{"text": "腌制"}]},
+                   {"file": "b.jpg", "lines": []}]
+        with patch("cv2.imread", return_value=self.np.zeros((40, 40, 3), dtype="uint8")):
+            recover_empty(records, Path("."), engine)
+        engine.assert_called_once()
+        self.assertEqual(records[1]["lines"][0]["text"], "盐")
+        self.assertTrue(records[1]["lines"][0]["recovered"])
 
     def test_loop_requires_sequence(self):
         for i in range(36):
